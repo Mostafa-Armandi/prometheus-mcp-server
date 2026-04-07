@@ -5,6 +5,31 @@ import requests
 from unittest.mock import patch, MagicMock
 import asyncio
 from prometheus_mcp_server.server import make_prometheus_request, get_prometheus_auth, config
+import prometheus_mcp_server.server as server_module
+
+
+@pytest.fixture(autouse=True)
+def reset_oauth2_state():
+    """Reset module-level OAuth2 state to prevent cross-test pollution.
+
+    After importlib.reload() in other test modules, server_module.config may be
+    a different object than the locally imported ``config``.  We reset the
+    module-level _oauth2_flow and oauth2_enabled on whichever config object the
+    module currently holds.
+    """
+    # Ensure tests in this file use the same config the module functions see
+    global config
+    if config is not server_module.config:
+        config = server_module.config
+
+    original_oauth2_flow = server_module._oauth2_flow
+    original_oauth2_enabled = server_module.config.oauth2_enabled
+    server_module._oauth2_flow = None
+    server_module.config.oauth2_enabled = False
+    yield
+    server_module._oauth2_flow = original_oauth2_flow
+    server_module.config.oauth2_enabled = original_oauth2_enabled
+
 
 @pytest.fixture
 def mock_response():

@@ -20,6 +20,15 @@ def mock_env_oauth2(monkeypatch):
     monkeypatch.setenv("OAUTH2_SCOPES", "openid,profile,email")
 
 
+@pytest.fixture(autouse=True)
+def reset_oauth2_global():
+    """Reset _oauth2_flow global before and after each test."""
+    import prometheus_mcp_server.server as server_module
+    server_module._oauth2_flow = None
+    yield
+    server_module._oauth2_flow = None
+
+
 @pytest.fixture
 def reload_server():
     """Reload server module to pick up environment changes."""
@@ -75,8 +84,8 @@ class TestGetOAuth2Flow:
         assert result is None
 
     @patch("prometheus_mcp_server.server.config")
-    @patch("prometheus_mcp_server.server.OAuth2Flow")
-    @patch("prometheus_mcp_server.server.TokenManager")
+    @patch("prometheus_mcp_server.auth.OAuth2Flow")
+    @patch("prometheus_mcp_server.auth.TokenManager")
     def test_get_oauth2_flow_enabled(self, mock_token_manager_class, mock_oauth2_flow_class, mock_config):
         """Test get_oauth2_flow when OAuth2 is enabled."""
         from prometheus_mcp_server.server import get_oauth2_flow, _oauth2_flow

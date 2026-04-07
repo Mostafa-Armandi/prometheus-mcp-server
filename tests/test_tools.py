@@ -5,6 +5,7 @@ import json
 import time
 from unittest.mock import patch, MagicMock
 from fastmcp import Client
+import prometheus_mcp_server.server as _server_module
 from prometheus_mcp_server.server import (
     mcp, execute_query, execute_range_query, list_metrics, get_metric_metadata, get_targets,
     _metrics_cache, clear_metrics_cache,
@@ -13,10 +14,15 @@ from prometheus_mcp_server.server import (
 
 @pytest.fixture(autouse=True)
 def reset_metrics_cache():
-    """Reset metrics cache before each test to prevent state leaking."""
-    clear_metrics_cache()
+    """Reset metrics cache before each test to prevent state leaking.
+
+    After importlib.reload() in other test modules, the module-level
+    _metrics_cache may be a different dict object. Always clear via the
+    module attribute to stay in sync with the running code.
+    """
+    _server_module.clear_metrics_cache()
     yield
-    clear_metrics_cache()
+    _server_module.clear_metrics_cache()
 
 @pytest.fixture
 def mock_make_request():
@@ -167,14 +173,17 @@ async def test_list_metrics_with_filter(mock_get_cached_metrics):
 @pytest.mark.asyncio
 async def test_list_metrics_refresh_cache(mock_get_cached_metrics):
     """Test that refresh_cache=True invalidates the cache before fetching."""
+    # Use module-level reference (survives importlib.reload in other tests)
+    cache = _server_module._metrics_cache
+
     # Pre-populate cache to simulate a warm cache
-    _metrics_cache["data"] = ["old_metric"]
-    _metrics_cache["timestamp"] = time.time()
+    cache["data"] = ["old_metric"]
+    cache["timestamp"] = time.time()
 
     cache_state_at_call = {}
     def capture_cache_state():
-        cache_state_at_call["data"] = _metrics_cache["data"]
-        cache_state_at_call["timestamp"] = _metrics_cache["timestamp"]
+        cache_state_at_call["data"] = cache["data"]
+        cache_state_at_call["timestamp"] = cache["timestamp"]
         return ["new_metric"]
 
     mock_get_cached_metrics.side_effect = lambda: capture_cache_state()
@@ -191,9 +200,10 @@ async def test_list_metrics_refresh_cache(mock_get_cached_metrics):
 @pytest.mark.asyncio
 async def test_list_metrics_no_refresh_by_default(mock_get_cached_metrics):
     """Test that cache is not invalidated by default."""
-    _metrics_cache["data"] = ["cached_metric"]
+    cache = _server_module._metrics_cache
+    cache["data"] = ["cached_metric"]
     original_timestamp = time.time()
-    _metrics_cache["timestamp"] = original_timestamp
+    cache["timestamp"] = original_timestamp
 
     mock_get_cached_metrics.return_value = ["cached_metric"]
 
@@ -201,8 +211,8 @@ async def test_list_metrics_no_refresh_by_default(mock_get_cached_metrics):
         result = await client.call_tool("list_metrics", {})
 
         # Cache should not have been reset
-        assert _metrics_cache["timestamp"] == original_timestamp
-        assert _metrics_cache["data"] == ["cached_metric"]
+        assert cache["timestamp"] == original_timestamp
+        assert cache["data"] == ["cached_metric"]
         assert result.data["metrics"] == ["cached_metric"]
 
 @pytest.mark.asyncio

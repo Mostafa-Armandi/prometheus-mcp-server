@@ -154,6 +154,14 @@ class TestOAuth2IntegrationFlow:
         )
         token_manager.save_tokens(expired_token)
 
+        # Mock OIDC discovery (needed for token_endpoint resolution)
+        responses.add(
+            responses.GET,
+            mock_okta_endpoints["discovery_url"],
+            json=mock_okta_endpoints["discovery_doc"],
+            status=200,
+        )
+
         # Mock token refresh endpoint
         responses.add(
             responses.POST,
@@ -183,14 +191,24 @@ class TestOAuth2IntegrationFlow:
         """Test get_valid_token triggers refresh for expired tokens."""
         flow, token_manager = oauth2_flow_with_token_manager
 
-        # Save token that needs refresh (expires in 2 minutes)
+        # Save token that needs refresh (expires in 30 seconds, within the
+        # 60-second buffer so is_token_valid() returns False, but still > 0
+        # so needs_refresh() returns True)
         expiring_token = TokenData(
             access_token="expiring-access-token",
             refresh_token="valid-refresh-token",
-            expires_at=time.time() + 120,  # Expires in 2 minutes
+            expires_at=time.time() + 30,  # Expires in 30 seconds
             token_type="Bearer",
         )
         token_manager.save_tokens(expiring_token)
+
+        # Mock OIDC discovery (needed for token_endpoint resolution)
+        responses.add(
+            responses.GET,
+            mock_okta_endpoints["discovery_url"],
+            json=mock_okta_endpoints["discovery_doc"],
+            status=200,
+        )
 
         # Mock token refresh endpoint
         responses.add(
@@ -340,6 +358,14 @@ class TestOAuth2ErrorHandling:
             token_type="Bearer",
         )
         token_manager.save_tokens(token_data)
+
+        # Mock OIDC discovery (needed for token_endpoint resolution)
+        responses.add(
+            responses.GET,
+            mock_okta_endpoints["discovery_url"],
+            json=mock_okta_endpoints["discovery_doc"],
+            status=200,
+        )
 
         # Mock token refresh failure
         responses.add(

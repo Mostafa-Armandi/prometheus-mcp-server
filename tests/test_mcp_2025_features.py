@@ -54,11 +54,15 @@ class TestToolAnnotations:
 
     @pytest.mark.asyncio
     async def test_tools_have_readonly_annotation(self):
-        """Verify all tools are marked as read-only."""
+        """Verify all query tools are marked as read-only."""
+        # oauth2_authenticate is intentionally not read-only (it triggers auth flow)
+        non_readonly_tools = {"oauth2_authenticate"}
         async with Client(mcp) as client:
             tools = await client.list_tools()
 
             for tool in tools:
+                if tool.name in non_readonly_tools:
+                    continue
                 # All Prometheus query tools should be read-only
                 if hasattr(tool, 'annotations') and tool.annotations:
                     assert tool.annotations.readOnlyHint is True, \
@@ -78,11 +82,15 @@ class TestToolAnnotations:
 
     @pytest.mark.asyncio
     async def test_tools_have_idempotent_annotation(self):
-        """Verify all tools are marked as idempotent."""
+        """Verify all query tools are marked as idempotent."""
+        # oauth2_authenticate is intentionally not idempotent (each call triggers a new auth flow)
+        non_idempotent_tools = {"oauth2_authenticate"}
         async with Client(mcp) as client:
             tools = await client.list_tools()
 
             for tool in tools:
+                if tool.name in non_idempotent_tools:
+                    continue
                 # All Prometheus query tools should be idempotent
                 if hasattr(tool, 'annotations') and tool.annotations:
                     assert tool.annotations.idempotentHint is True, \
@@ -90,11 +98,15 @@ class TestToolAnnotations:
 
     @pytest.mark.asyncio
     async def test_tools_have_openworld_annotation(self):
-        """Verify all tools are marked as open-world (accessing external resources)."""
+        """Verify query tools are marked as open-world (accessing external resources)."""
+        # oauth2_authenticate has openWorldHint=False (local auth flow)
+        non_openworld_tools = {"oauth2_authenticate", "oauth2_status"}
         async with Client(mcp) as client:
             tools = await client.list_tools()
 
             for tool in tools:
+                if tool.name in non_openworld_tools:
+                    continue
                 # All Prometheus tools access external Prometheus server
                 if hasattr(tool, 'annotations') and tool.annotations:
                     assert tool.annotations.openWorldHint is True, \

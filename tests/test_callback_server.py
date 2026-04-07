@@ -11,10 +11,19 @@ from prometheus_mcp_server.auth.callback_server import CallbackServer, CallbackH
 from prometheus_mcp_server.auth.exceptions import OAuth2AuthenticationError
 
 
+def _find_free_port():
+    """Find a free TCP port on localhost."""
+    import socket
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
 @pytest.fixture
 def callback_server():
-    """Create a CallbackServer instance."""
-    return CallbackServer(port=8765, timeout=5)
+    """Create a CallbackServer instance with a dynamically allocated port."""
+    port = _find_free_port()
+    return CallbackServer(port=port, timeout=5)
 
 
 class TestCallbackServer:
@@ -22,7 +31,8 @@ class TestCallbackServer:
 
     def test_init(self, callback_server):
         """Test CallbackServer initialization."""
-        assert callback_server.port == 8765
+        assert isinstance(callback_server.port, int)
+        assert callback_server.port > 0
         assert callback_server.timeout == 5
 
     def test_callback_with_authorization_code(self, callback_server):
@@ -46,7 +56,7 @@ class TestCallbackServer:
 
         # Send callback request
         try:
-            url = "http://127.0.0.1:8765/?code=test-auth-code&state=test-state"
+            url = f"http://127.0.0.1:{callback_server.port}/?code=test-auth-code&state=test-state"
             response = urllib.request.urlopen(url, timeout=2)
             response.read()
         except Exception as e:
@@ -84,7 +94,7 @@ class TestCallbackServer:
 
         # Send error callback
         try:
-            url = "http://127.0.0.1:8765/?error=access_denied&error_description=User+denied+access"
+            url = f"http://127.0.0.1:{callback_server.port}/?error=access_denied&error_description=User+denied+access"
             response = urllib.request.urlopen(url, timeout=2)
             response.read()
         except Exception:
@@ -99,7 +109,7 @@ class TestCallbackServer:
 
     def test_callback_timeout(self):
         """Test callback server timeout."""
-        server = CallbackServer(port=8766, timeout=1)
+        server = CallbackServer(port=_find_free_port(), timeout=1)
 
         with pytest.raises(OAuth2AuthenticationError, match="No authorization code received"):
             server.start_and_wait_for_callback()
@@ -125,7 +135,7 @@ class TestCallbackServer:
 
         # Send invalid callback (no code or error)
         try:
-            url = "http://127.0.0.1:8765/?invalid=param"
+            url = f"http://127.0.0.1:{callback_server.port}/?invalid=param"
             response = urllib.request.urlopen(url, timeout=2)
             response.read()
         except Exception:
@@ -153,13 +163,9 @@ class TestCallbackHandler:
 
     def test_log_message_suppression(self):
         """Test that HTTP server logging is suppressed."""
-        # Create a minimal handler instance just to test log_message
-        # We don't need a full server setup
-        request = Mock()
-        request.makefile = Mock(return_value=Mock())
-        client_address = ("127.0.0.1", 8765)
-        server = Mock()
-
-        handler = CallbackHandler(request, client_address, server)
+        # CallbackHandler.__init__ (from BaseHTTPRequestHandler) immediately
+        # calls handle(), so we can't easily instantiate it with mocks.
+        # Instead, test log_message directly via an unbound call on a bare object.
+        handler = object.__new__(CallbackHandler)
         # log_message should do nothing (no exceptions)
-        handler.log_message("test", "arg1", "arg2")
+        handler.log_message("test %s %s", "arg1", "arg2")
