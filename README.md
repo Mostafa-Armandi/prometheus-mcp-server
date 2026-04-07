@@ -170,12 +170,101 @@ See the [chart values](charts/prometheus-mcp-server/values.yaml) for all availab
 | `PROMETHEUS_CLIENT_CERT` | Path to client certificate file for mutual TLS authentication | No |
 | `PROMETHEUS_CLIENT_KEY` | Path to client private key file for mutual TLS authentication | No |
 | `REQUESTS_CA_BUNDLE` | Path to CA bundle file for verifying the server's TLS certificate (standard `requests` library env var) | No |
+| **OAuth2/Okta SSO** | | |
+| `OAUTH2_ENABLED` | Enable OAuth2 authentication (true/false) | No (default: false) |
+| `OAUTH2_ISSUER_URL` | OAuth2 issuer URL (e.g., https://your-domain.okta.com/oauth2/default) | Required if OAuth2 enabled |
+| `OAUTH2_CLIENT_ID` | OAuth2 client ID from your Okta application | Required if OAuth2 enabled |
+| `OAUTH2_CLIENT_SECRET` | OAuth2 client secret (optional for public clients) | No |
+| `OAUTH2_REDIRECT_URI` | OAuth2 redirect URI | No (default: http://localhost:8765/callback) |
+| `OAUTH2_SCOPES` | OAuth2 scopes (comma-separated) | No (default: openid,profile,email) |
+| `OAUTH2_TOKEN_FILE` | Path to store OAuth2 tokens | No (default: ~/.prometheus-mcp/tokens.json) |
+| **Other** | | |
 | `ORG_ID` | Organization ID for multi-tenant setups | No |
 | `PROMETHEUS_MCP_SERVER_TRANSPORT` | Transport mode (stdio, http, sse) | No (default: stdio) |
 | `PROMETHEUS_MCP_BIND_HOST` | Host for HTTP transport | No (default: 127.0.0.1) |
 | `PROMETHEUS_MCP_BIND_PORT` | Port for HTTP transport | No (default: 8080) |
 | `PROMETHEUS_CUSTOM_HEADERS` | Custom headers as JSON string | No |
 | `TOOL_PREFIX` | Prefix for all tool names (e.g., `staging` results in `staging_execute_query`). Useful for running multiple instances targeting different environments in Cursor | No |
+
+## Authentication
+
+### OAuth2/Okta SSO (Recommended for Enterprise)
+
+The Prometheus MCP Server supports OAuth2 Authorization Code Flow with automatic token refresh, making it ideal for enterprise environments using Okta or other OAuth2 providers.
+
+#### Setup
+
+1. **Configure Okta Application** (see [docs/OKTA_SETUP.md](docs/OKTA_SETUP.md) for detailed instructions):
+   - Create a new Web application in your Okta admin console
+   - Add redirect URI: `http://localhost:8765/callback`
+   - Note your Client ID and Client Secret
+   - Note your Issuer URL (e.g., `https://your-domain.okta.com/oauth2/default`)
+
+2. **Configure Environment Variables**:
+   ```bash
+   OAUTH2_ENABLED=true
+   OAUTH2_ISSUER_URL=https://your-domain.okta.com/oauth2/default
+   OAUTH2_CLIENT_ID=your-client-id
+   OAUTH2_CLIENT_SECRET=your-client-secret  # Optional for public clients
+   OAUTH2_REDIRECT_URI=http://localhost:8765/callback
+   OAUTH2_SCOPES=openid,profile,email
+   OAUTH2_TOKEN_FILE=~/.prometheus-mcp/tokens.json
+   ```
+
+3. **First-time Authentication**:
+   - When the server makes its first Prometheus request, it will automatically open your browser
+   - Authenticate with Okta in the browser
+   - The server will receive the authorization code and save tokens locally
+   - Subsequent requests will use the stored tokens automatically
+
+#### Features
+
+- **Automatic Token Refresh**: Tokens are automatically refreshed before expiry
+- **Secure Token Storage**: Tokens stored with 0600 file permissions
+- **PKCE Support**: Authorization Code Flow with PKCE for enhanced security
+- **Manual Authentication**: Use the `oauth2_authenticate` tool to re-authenticate at any time
+- **Status Checking**: Use the `oauth2_status` tool to check authentication status
+
+#### Manual Authentication Control
+
+```bash
+# Check OAuth2 status
+curl -X POST http://localhost:8080/oauth2_status
+
+# Manually trigger authentication
+curl -X POST http://localhost:8080/oauth2_authenticate
+```
+
+#### Token Storage
+
+Tokens are stored in `~/.prometheus-mcp/tokens.json` by default with secure file permissions (0600). The file contains:
+- Access token
+- Refresh token
+- Token expiration time
+- Token type and scopes
+
+#### Troubleshooting
+
+See [docs/OKTA_SETUP.md](docs/OKTA_SETUP.md) for detailed troubleshooting information, including:
+- Common error messages and solutions
+- Redirect URI configuration issues
+- Client authentication problems
+- Token refresh failures
+
+### Basic Authentication
+
+For simpler setups, you can use basic authentication or bearer tokens:
+
+```bash
+# Basic auth
+PROMETHEUS_USERNAME=admin
+PROMETHEUS_PASSWORD=password
+
+# Bearer token
+PROMETHEUS_TOKEN=your-bearer-token
+```
+
+**Authentication Priority**: OAuth2 → Bearer token → Basic auth → None
 
 ## Available Tools
 
@@ -187,6 +276,8 @@ See the [chart values](charts/prometheus-mcp-server/values.yaml) for all availab
 | `list_metrics` | Discovery | List all available metrics in Prometheus with pagination and filtering support |
 | `get_metric_metadata` | Discovery | Get metadata for one metric or bulk metadata with optional filtering |
 | `get_targets` | Discovery | Get information about all scrape targets |
+| `oauth2_authenticate` | Authentication | Manually trigger OAuth2 authentication flow (opens browser) |
+| `oauth2_status` | Authentication | Check OAuth2 authentication status and token validity |
 
 The list of tools is configurable, so you can choose which tools you want to make available to the MCP client. This is useful if you don't use certain functionality or if you don't want to take up too much of the context window.
 
@@ -200,6 +291,7 @@ The list of tools is configurable, so you can choose which tools you want to mak
   - View instant query results
   - View range query results with different step intervals
 - Authentication support
+  - OAuth2/Okta SSO with automatic token refresh (recommended for enterprise)
   - Basic auth from environment variables
   - Bearer token auth from environment variables
 - Docker containerization support

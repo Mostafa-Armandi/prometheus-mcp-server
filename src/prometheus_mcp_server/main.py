@@ -46,13 +46,39 @@ def setup_environment():
             )
             return False
     
+    # OAuth2 configuration validation
+    if config.oauth2_enabled:
+        if not config.oauth2_issuer_url:
+            logger.error(
+                "Missing OAuth2 configuration",
+                error="OAUTH2_ISSUER_URL required when OAUTH2_ENABLED=true",
+                suggestion="Please set OAUTH2_ISSUER_URL to your Okta issuer URL",
+                example="https://your-domain.okta.com/oauth2/default"
+            )
+            return False
+        if not config.oauth2_client_id:
+            logger.error(
+                "Missing OAuth2 configuration",
+                error="OAUTH2_CLIENT_ID required when OAUTH2_ENABLED=true",
+                suggestion="Please set OAUTH2_CLIENT_ID to your Okta application client ID"
+            )
+            return False
+        logger.info(
+            "OAuth2 authentication configured",
+            issuer=config.oauth2_issuer_url,
+            client_id=config.oauth2_client_id,
+            redirect_uri=config.oauth2_redirect_uri
+        )
+
     # Determine authentication method
     auth_method = "none"
-    if config.username and config.password:
+    if config.oauth2_enabled:
+        auth_method = "oauth2"
+    elif config.username and config.password:
         auth_method = "basic_auth"
     elif config.token:
         auth_method = "bearer_token"
-    
+
     logger.info(
         "Prometheus configuration validated",
         server_url=config.url,

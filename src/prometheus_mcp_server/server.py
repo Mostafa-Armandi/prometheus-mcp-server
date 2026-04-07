@@ -147,6 +147,14 @@ class PrometheusConfig:
     custom_headers: Optional[Dict[str, str]] = None
     # Request timeout in seconds to prevent hanging requests (DDoS protection)
     request_timeout: int = 30
+    # OAuth2/Okta SSO authentication
+    oauth2_enabled: bool = False
+    oauth2_issuer_url: Optional[str] = None
+    oauth2_client_id: Optional[str] = None
+    oauth2_client_secret: Optional[str] = None
+    oauth2_redirect_uri: str = "http://localhost:8765/callback"
+    oauth2_scopes: List[str] = None
+    oauth2_token_file: str = "~/.prometheus-mcp/tokens.json"
 
 config = PrometheusConfig(
     url=os.environ.get("PROMETHEUS_URL", ""),
@@ -165,18 +173,97 @@ config = PrometheusConfig(
     client_key=os.environ.get("PROMETHEUS_CLIENT_KEY", "") or None,
     custom_headers=json.loads(os.environ.get("PROMETHEUS_CUSTOM_HEADERS")) if os.environ.get("PROMETHEUS_CUSTOM_HEADERS") else None,
     request_timeout=int(os.environ.get("PROMETHEUS_REQUEST_TIMEOUT", "30")),
+    oauth2_enabled=os.environ.get("OAUTH2_ENABLED", "False").lower() in ("true", "1", "yes"),
+    oauth2_issuer_url=os.environ.get("OAUTH2_ISSUER_URL", ""),
+    oauth2_client_id=os.environ.get("OAUTH2_CLIENT_ID", ""),
+    oauth2_client_secret=os.environ.get("OAUTH2_CLIENT_SECRET", ""),
+    oauth2_redirect_uri=os.environ.get("OAUTH2_REDIRECT_URI", "http://localhost:8765/callback"),
+    oauth2_scopes=os.environ.get("OAUTH2_SCOPES", "openid,profile,email").split(",") if os.environ.get("OAUTH2_SCOPES") else ["openid", "profile", "email"],
+    oauth2_token_file=os.environ.get("OAUTH2_TOKEN_FILE", "~/.prometheus-mcp/tokens.json"),
 )
 
+# Module-level OAuth2Flow instance (lazy initialization)
+_oauth2_flow = None
+
+
+def get_oauth2_flow():
+    """Get or create OAuth2Flow instance.
+
+    Returns:
+        OAuth2Flow instance or None if OAuth2 is not enabled
+    """
+    global _oauth2_flow
+    if _oauth2_flow is None and config.oauth2_enabled:
+        from prometheus_mcp_server.auth import OAuth2Flow, TokenManager
+
+        token_manager = TokenManager(
+            token_file_path=config.oauth2_token_file,
+            issuer_url=config.oauth2_issuer_url,
+            client_id=config.oauth2_client_id,
+            client_secret=config.oauth2_client_secret,
+        )
+
+        _oauth2_flow = OAuth2Flow(
+            issuer_url=config.oauth2_issuer_url,
+            client_id=config.oauth2_client_id,
+            client_secret=config.oauth2_client_secret,
+            redirect_uri=config.oauth2_redirect_uri,
+            scopes=config.oauth2_scopes,
+            token_manager=token_manager,
+        )
+    return _oauth2_flow
+
+
 def get_prometheus_auth():
-    """Get authentication for Prometheus based on provided credentials."""
+    """Get authentication for Prometheus based on provided credentials.
+
+    Authentication priority: OAuth2 → Bearer token → Basic auth → None
+
+    Returns:
+        Authentication dict/object for requests library
+    """
+    # OAuth2 authentication
+    if config.oauth2_enabled:
+        try:
+            oauth2_flow = get_oauth2_flow()
+            access_token = oauth2_flow.get_valid_token()  # Auto-refresh if needed
+            logger.debug("Using OAuth2 authentication")
+            return {"Authorization": f"Bearer {access_token}"}
+        except Exception as e:
+            logger.error("OAuth2 authentication failed", error=str(e), error_type=type(e).__name__)
+            # If no fallback auth, raise error
+            if not config.token and not (config.username and config.password):
+                raise
+            logger.warning("Falling back to static auth method")
+
+    # Static Bearer token
     if config.token:
+        logger.debug("Using static Bearer token")
         return {"Authorization": f"Bearer {config.token}"}
+
+    # Basic authentication
     elif config.username and config.password:
+        logger.debug("Using Basic authentication")
         return requests.auth.HTTPBasicAuth(config.username, config.password)
+
     return None
 
-def make_prometheus_request(endpoint, params=None):
-    """Make a request to the Prometheus API with proper authentication and headers."""
+def make_prometheus_request(endpoint, params=None, _retry_count=0):
+    """Make a request to the Prometheus API with proper authentication and headers.
+
+    Supports automatic OAuth2 token refresh on 401 responses.
+
+    Args:
+        endpoint: Prometheus API endpoint (e.g., "query", "query_range")
+        params: Query parameters for the request
+        _retry_count: Internal retry counter (do not set manually)
+
+    Returns:
+        Response data from Prometheus API
+
+    Raises:
+        Various exceptions on failure
+    """
     if not config.url:
         logger.error("Prometheus configuration missing", error="PROMETHEUS_URL not set")
         raise ValueError("Prometheus configuration is missing. Please set PROMETHEUS_URL environment variable.")
@@ -191,7 +278,7 @@ def make_prometheus_request(endpoint, params=None):
     if isinstance(auth, dict):  # Token auth is passed via headers
         headers.update(auth)
         auth = None  # Clear auth for requests.get if it's already in headers
-    
+
     # Add OrgID header if specified
     if config.org_id:
         headers["X-Scope-OrgID"] = config.org_id
@@ -212,6 +299,18 @@ def make_prometheus_request(endpoint, params=None):
 
         # Make the request with appropriate headers, auth, and timeout (DDoS protection)
         response = requests.get(url, params=params, auth=auth, headers=headers, verify=url_ssl_verify, cert=client_cert, timeout=config.request_timeout)
+
+        # Handle 401 with OAuth2 token refresh
+        if response.status_code == 401 and config.oauth2_enabled and _retry_count == 0:
+            logger.warning("Received 401, attempting OAuth2 token refresh")
+            try:
+                oauth2_flow = get_oauth2_flow()
+                oauth2_flow.token_manager.refresh_access_token()
+                logger.info("Token refreshed, retrying request")
+                return make_prometheus_request(endpoint, params, _retry_count=1)
+            except Exception as refresh_error:
+                logger.error("Token refresh failed", error=str(refresh_error), error_type=type(refresh_error).__name__)
+                # Fall through to raise_for_status()
 
         response.raise_for_status()
         result = response.json()
@@ -649,6 +748,129 @@ async def get_targets() -> Dict[str, List[Dict[str, Any]]]:
                 dropped_targets=len(data["droppedTargets"]))
     
     return result
+
+
+# OAuth2 Authentication Tools
+@mcp.tool(
+    name=_tool_name("oauth2_authenticate"),
+    description="Manually trigger OAuth2 authentication flow (opens browser)",
+    annotations={
+        "title": "OAuth2 Authenticate",
+        "icon": "🔐",
+        "readOnlyHint": False,
+        "destructiveHint": False,
+        "idempotentHint": False,
+        "openWorldHint": False
+    }
+)
+async def oauth2_authenticate() -> Dict[str, Any]:
+    """Manually trigger OAuth2 authentication flow.
+
+    This will open a browser window for Okta authentication and save the tokens.
+    Use this when you need to re-authenticate or when tokens have expired.
+
+    Returns:
+        Dictionary containing:
+        - success: Whether authentication was successful
+        - message: Status message
+        - expires_at: Token expiration time (ISO format) if successful
+        - error: Error message if unsuccessful
+    """
+    if not config.oauth2_enabled:
+        logger.warning("OAuth2 authentication attempted but not enabled")
+        return {
+            "success": False,
+            "error": "OAuth2 authentication is not enabled. Set OAUTH2_ENABLED=true in environment."
+        }
+
+    try:
+        logger.info("Manual OAuth2 authentication triggered")
+        oauth2_flow = get_oauth2_flow()
+        token_data = oauth2_flow.authenticate()
+
+        return {
+            "success": True,
+            "message": "Authentication successful. Tokens have been saved.",
+            "expires_at": datetime.fromtimestamp(token_data.expires_at).isoformat(),
+            "token_type": token_data.token_type
+        }
+    except Exception as e:
+        logger.error("Manual OAuth2 authentication failed", error=str(e), error_type=type(e).__name__)
+        return {
+            "success": False,
+            "error": str(e)
+        }
+
+
+@mcp.tool(
+    name=_tool_name("oauth2_status"),
+    description="Check OAuth2 authentication status and token validity",
+    annotations={
+        "title": "OAuth2 Status",
+        "icon": "📊",
+        "readOnlyHint": True,
+        "destructiveHint": False,
+        "idempotentHint": True,
+        "openWorldHint": False
+    }
+)
+async def oauth2_status() -> Dict[str, Any]:
+    """Check OAuth2 authentication status.
+
+    Returns information about OAuth2 configuration and current token status.
+
+    Returns:
+        Dictionary containing:
+        - enabled: Whether OAuth2 is enabled
+        - authenticated: Whether valid tokens exist
+        - token_valid: Whether token is currently valid
+        - expires_at: Token expiration time (ISO format) if authenticated
+        - needs_refresh: Whether token needs refresh soon
+        - issuer: OAuth2 issuer URL
+        - client_id: OAuth2 client ID
+    """
+    if not config.oauth2_enabled:
+        return {
+            "enabled": False,
+            "message": "OAuth2 authentication is not enabled"
+        }
+
+    try:
+        oauth2_flow = get_oauth2_flow()
+        tokens = oauth2_flow.token_manager.load_tokens()
+
+        if not tokens:
+            return {
+                "enabled": True,
+                "authenticated": False,
+                "message": "No tokens found. Use oauth2_authenticate to authenticate.",
+                "issuer": config.oauth2_issuer_url,
+                "client_id": config.oauth2_client_id
+            }
+
+        is_valid = oauth2_flow.token_manager.is_token_valid()
+        needs_refresh = oauth2_flow.token_manager.needs_refresh()
+
+        return {
+            "enabled": True,
+            "authenticated": True,
+            "token_valid": is_valid,
+            "expires_at": datetime.fromtimestamp(tokens.expires_at).isoformat(),
+            "needs_refresh": needs_refresh,
+            "has_refresh_token": tokens.refresh_token is not None,
+            "token_type": tokens.token_type,
+            "issuer": config.oauth2_issuer_url,
+            "client_id": config.oauth2_client_id,
+            "scopes": tokens.scope if tokens.scope else ", ".join(config.oauth2_scopes)
+        }
+    except Exception as e:
+        logger.error("Failed to get OAuth2 status", error=str(e), error_type=type(e).__name__)
+        return {
+            "enabled": True,
+            "authenticated": False,
+            "error": str(e)
+        }
+
 
 if __name__ == "__main__":
     logger.info("Starting Prometheus MCP Server", mode="direct")
